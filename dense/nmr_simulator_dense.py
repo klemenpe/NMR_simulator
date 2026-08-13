@@ -24,7 +24,8 @@ start_time = time.time()
 # =====================================================================================================================#
 
 # 1. SPECTROMETER AND PLOTTING SETUP
-spectrometer_1H_MHz = 600  # Spectrometer frequency (in MHz for 1H)
+spectrometer_1H_MHz = 800  # Spectrometer frequency (in MHz for 1H)
+SUBTRACT_BASE_FREQUENCY = False  # Set to True to display offset frequencies (Hz), or False for absolute frequencies (~8e8 Hz)
 
 # Plotting settings
 PLOT_NUCLEUS = 'H'             # Nucleus whose spectrum is displayed ('H', 'D', '13C', '19F', '31P', '29Si')
@@ -56,9 +57,29 @@ J_COUPLING_PAIRS = [
     (1, 2, 0.0)   # J_D1D2
 ] 
 
+
+# example 2: 1,4-dioxane AA'BB'X spin system
+
+#spins = np.array([0.5, 0.5, 0.5, 0.5, 0.5])
+#nuclei_types = ['13C', 'H', 'H', 'H', 'H', ]
+#ppm_positions = [60, 3.35, 3.35, 3.35, 3.35]
+#
+#J_COUPLING_PAIRS = [
+#    (0, 1, 141.6),  # 13C <-> Ha,
+#    (0, 2, 141.6),  # 13C <-> Hb,
+#    (0, 3, 4),  # 13C <-> Hc,
+#    (0, 4, 1),  # 13C <-> Hd,
+#    (1, 2, -14),  # Ha <-> Hb,
+#    (1, 3, 2.7),  # Ha <-> Hc,
+#    (1, 4, 6.2),  # Ha <-> Hd,
+#    (2, 3, 6.2),  # Hb <-> Hc,
+#    (2, 4, 2.7),  # Hb <-> Hd,
+#    (3, 4, -14),  # Hc <-> Hd,
+#]
+
 # 3. TRANSITION FILTERING
 cutoff = 0.001    # Intensity cutoff for raw transitions (lower value shows more peaks)
-treshold_hz = 0.5 # Threshold (in Hz) for combining peaks if PLOT_COMBINED_SIGNALS is True
+treshold_hz = 0.01 # Threshold (in Hz) for combining peaks if PLOT_COMBINED_SIGNALS is True
 
 # =====================================================================================================================#
 
@@ -79,14 +100,20 @@ _GAMMA_MAP = {
 
 def get_spectrometer_frequencies(spectrometer_1H_MHz):
     """
-    Calculates the spectrometer frequency in MHz for all known nuclei based on the 1H frequency.
+    Calculates the base spectrometer frequency in Hz for all known nuclei.
+    Returns frequencies in Hz for exact quantum calculations.
     """
-    freq_MHz = {}
+    freq_Hz = {}
     gamma_1H = _GAMMA_MAP['H']
+
+    # 1H base frequency in Hz (800 MHz -> 800,000,000 Hz)
+    spectrometer_1H_Hz = spectrometer_1H_MHz * 1e6
+
     for key, gamma_nucleus in _GAMMA_MAP.items():
-        # Larmor frequency (MHz) for nucleus 'key' at the magnetic field B0
-        freq_MHz[key] = spectrometer_1H_MHz * (gamma_nucleus / gamma_1H)
-    return freq_MHz
+        # Physical Larmor base frequency (Hz) for nucleus 'key' at the magnetic field B0
+        freq_Hz[key] = spectrometer_1H_Hz * (gamma_nucleus / gamma_1H)
+    return freq_Hz
+
 
 def generate_spin_states(spins):
     """
@@ -152,39 +179,32 @@ def construct_transition_matrix(spins):
 
 def ppm_to_hz(ppm_positions, nuclei_types, spectrometer_1H_MHz):
     """
-    Converts chemical shift positions in ppm to frequencies in Hz.and returns the
-    calculated frequencies AND the frequency map for the current spectrometer.
+    Converts chemical shifts (ppm) to true absolute Larmor frequencies (Hz).
     
-    Args:
-        ppm_positions (list/array): Chemical shifts in ppm.
-        nuclei_types (list/array): Type of nucleus for each ppm value (e.g., '13C', 'H', 'D').
-        spectrometer_1H_MHz (float): Operating frequency of the spectrometer for 1H.
-        
     Returns:
-        np.array: Frequencies in Hz.
+        v_calculated (np.array): Absolute frequencies in Hz for the Hamiltonian.
+        freq_Hz_map (dict): Base spectrometer frequencies in Hz per nucleus type.
     """
     if len(ppm_positions) != len(nuclei_types):
         raise ValueError("ppm_positions and nuclei_types must have the same length.")
 
+    # Single source of truth for base frequencies in Hz
+    freq_Hz_map = get_spectrometer_frequencies(spectrometer_1H_MHz)
     v_calculated = []
     
-    # Calculate the spectrometer frequency (MHz) for each nucleus type relative to 1H
-    freq_MHz = {}
-    gamma_1H = _GAMMA_MAP['H']
-    for key, gamma_nucleus in _GAMMA_MAP.items():
-        freq_MHz[key] = spectrometer_1H_MHz * (gamma_nucleus / gamma_1H)
-        
     for i, ppm in enumerate(ppm_positions):
         nucleus_type = nuclei_types[i]
         
-        if nucleus_type not in freq_MHz:
+        if nucleus_type not in freq_Hz_map:
             raise ValueError(f"Unknown nucleus type: {nucleus_type}. Must be one of {list(_GAMMA_MAP.keys())}")
         
-        # Shift in Hz = ppm * Spectrometer Frequency (MHz)
-        shift_in_Hz = ppm * freq_MHz[nucleus_type]
-        v_calculated.append(shift_in_Hz)
+        # Absolute Larmor Frequency = v0 * (1 + delta/1e6)
+        base_v0_Hz = freq_Hz_map[nucleus_type]
+        absolute_larmor_Hz = base_v0_Hz * (1.0 + ppm / 1e6)
+        
+        v_calculated.append(absolute_larmor_Hz)
 
-    return np.array(v_calculated), freq_MHz
+    return np.array(v_calculated), freq_Hz_map
 
 
 def construct_j_matrix(spins, J_COUPLING_PAIRS):
@@ -224,7 +244,7 @@ def construct_j_matrix(spins, J_COUPLING_PAIRS):
     return J
 
 
-def plot_nmr_spectrum(data_to_plot_T, treshold_hz, cutoff, plot_nucleus, plot_combined, spectrometer_freqs_MHz):
+def plot_nmr_spectrum(data_to_plot_T, treshold_hz, cutoff, plot_nucleus, plot_combined, spectrometer_freqs_Hz):
     """
     Plots the NMR spectrum for the filtered nucleus with dynamic x-axis limits.
     """
@@ -254,14 +274,15 @@ def plot_nmr_spectrum(data_to_plot_T, treshold_hz, cutoff, plot_nucleus, plot_co
            
     # --- END LOCAL ONPICK FUNCTION DEFINITION ---
 
-    if plot_nucleus not in spectrometer_freqs_MHz:
+    if plot_nucleus not in spectrometer_freqs_Hz:
         print(f"Error: Nucleus '{plot_nucleus}' not configured for plotting scale.")
         return
 
-    ref_freq_MHz = spectrometer_freqs_MHz[plot_nucleus]
+    ref_freq_Hz = spectrometer_freqs_Hz[plot_nucleus]
     
-    # Scaling (Hz -> ppm)
-    ppm_skala = data_to_plot_T[:, 0] / ref_freq_MHz
+    # Calculate Chemical Shift ppm from absolute Hz:
+    # delta (ppm) = (v - v0) / v0 * 1e6
+    ppm_skala = ((data_to_plot_T[:, 0] - ref_freq_Hz) / ref_freq_Hz) * 1e6
     intensities = data_to_plot_T[:, 1]
 
     cm = 1 / 2.54
@@ -303,7 +324,7 @@ def plot_nmr_spectrum(data_to_plot_T, treshold_hz, cutoff, plot_nucleus, plot_co
     plt.ylabel('Relative Intensity')
 
     # Optional: Display the corresponding frequency scale on a second axis
-    ax2 = ax.secondary_xaxis('top', functions=(lambda p: p * ref_freq_MHz, lambda h: h / ref_freq_MHz))
+    ax2 = ax.secondary_xaxis('top', functions=(lambda p: p * ref_freq_Hz, lambda h: h / ref_freq_Hz))
     ax2.set_xlabel('Frequency (Hz)')
 
     fig.canvas.mpl_connect('pick_event', onpick)
@@ -318,7 +339,6 @@ def plot_nmr_spectrum(data_to_plot_T, treshold_hz, cutoff, plot_nucleus, plot_co
 # ---------------------------------------------------------------------------------------------------------------------#
 # --- MAIN PROGRAM EXECUTION ---
 # ---------------------------------------------------------------------------------------------------------------------#
-#v = ppm_to_hz(ppm_positions, nuclei_types, spectrometer_1H_MHz)
 
 # 1. PREPARE PPM INPUTS and TRACK SHIFTS
 initial_ppm_positions = np.array(ppm_positions)
@@ -423,8 +443,8 @@ iv = combo.reshape(2, I.shape[0] ** 2).T
 peaklist = iv[iv[:, 1] >= cutoff]
 
 # Raw signals array: [Hz, Intensity]
-koncni_signali = peaklist.T
-print(f"koncni_signali: {koncni_signali}")
+simulated_signals = peaklist.T
+print(f"simulated_signals: {simulated_signals}")
 
 # ---------------------------------------------------------------------------------------------------------------------#
 # --- SIGNAL FILTERING BASED ON PLOT_NUCLEUS ---
@@ -446,8 +466,8 @@ target_v_centers = v[target_indices]
 # Use a tolerance large enough to catch all coupled signals, but small enough to exclude other nuclei
 #tolerance_Hz = 300.0 
 
-# Filter raw signals (koncni_signali is [2, N] Hz, Intensity)
-raw_hz = koncni_signali[0]
+# Filter raw signals (simulated_signals is [2, N] Hz, Intensity)
+raw_hz = simulated_signals[0]
 is_target_signal = np.zeros(len(raw_hz), dtype=bool)
 
 # Check proximity to ALL potential center frequencies
@@ -455,7 +475,7 @@ for center_freq in target_v_centers:
     # Use OR (|) to combine results: a signal is included if it's close to EITHER center
     is_target_signal = is_target_signal | np.isclose(raw_hz, center_freq, atol=tolerance_Hz, rtol=0.0)
 
-filtered_raw_signals = koncni_signali[:, is_target_signal]
+filtered_raw_signals = simulated_signals[:, is_target_signal]
 
 print(f"Plotting for {PLOT_NUCLEUS}. Found {filtered_raw_signals.shape[1]} transitions near centers: {target_v_centers}")
 
@@ -480,35 +500,35 @@ if filtered_raw_signals.shape[1] == 0:
 # COMBINES SIGNALS CLOSE TOGETHER (Group the filtered signals)
 # ---------------------------------------------------------------------------------------------------------------------#
 
-koncni_signali2_filt = filtered_raw_signals.T
-koncni_signali3_filt = koncni_signali2_filt[koncni_signali2_filt[:,0].argsort()].T  # Sort by frequency
+simulated_signals_filt = filtered_raw_signals.T
+simulated_signals_filt_sort = simulated_signals_filt[simulated_signals_filt[:,0].argsort()].T  # Sort by frequency
 
-differences = np.abs(np.diff(koncni_signali3_filt[0]))
+differences = np.abs(np.diff(simulated_signals_filt_sort[0]))
 group_separators = np.where(differences > treshold_hz)[0] + 1
-group_separators = np.concatenate([np.array([0]), group_separators, np.array([len(koncni_signali3_filt[0])])])
+group_separators = np.concatenate([np.array([0]), group_separators, np.array([len(simulated_signals_filt_sort[0])])])
 
 combined_arrays = []
 for i in range(len(group_separators) - 1):
-    sub_array = koncni_signali3_filt[:, group_separators[i]:group_separators[i+1]]
+    sub_array = simulated_signals_filt_sort[:, group_separators[i]:group_separators[i+1]]
     
     # Calculate average frequency and sum intensity
     average_row = np.mean(sub_array[0], axis=0)
     sum_row = np.sum(sub_array[1] , axis=0)
-    zdruzen = np.vstack([average_row, sum_row])
-    combined_arrays.append(zdruzen)
+    combined = np.vstack([average_row, sum_row])
+    combined_arrays.append(combined)
 
-zdruzeni_signali_filt = np.hstack(combined_arrays).T if combined_arrays else np.empty((0, 2))
+combined_signals_filt = np.hstack(combined_arrays).T if combined_arrays else np.empty((0, 2))
 
 
 # ---------------------------------------------------------------------------------------------------------------------#
 # --- POST-COMBINATION FREQUENCY SHIFT (Final correction of grouped signals) ---
 # ---------------------------------------------------------------------------------------------------------------------#
-if FREQUENCY_SCALING_MODE and zdruzeni_signali_filt.size > 0:
+if FREQUENCY_SCALING_MODE and combined_signals_filt.size > 0:
     print("\nApplying final shift correction to combined signals: Reverting the nucleus-specific Hz shift.")
     
     # Iterate through the combined signals (which are still in the shifted Hz scale)
-    for i in range(zdruzeni_signali_filt.shape[0]):
-        combined_peak_freq_shifted = zdruzeni_signali_filt[i, 0] # Peak in shifted Hz
+    for i in range(combined_signals_filt.shape[0]):
+        combined_peak_freq_shifted = combined_signals_filt[i, 0] # Peak in shifted Hz
 
         # 1. Find the index of the closest Larmor frequency (using SHIFTED values 'v') 
         #    to determine which nucleus the peak belongs to.
@@ -519,7 +539,7 @@ if FREQUENCY_SCALING_MODE and zdruzeni_signali_filt.size > 0:
         
         # 3. Apply the correction by subtracting the shift. This moves the peak back 
         #    to its correct, un-shifted position relative to the original Larmor center.
-        zdruzeni_signali_filt[i, 0] -= correction_hz
+        combined_signals_filt[i, 0] -= correction_hz
         
     print("Combined signals successfully reverted to the correct, un-shifted scale.")
 
@@ -529,10 +549,34 @@ else:
     # Standard print message when scaling was NOT performed
     final_print_message = f"Filtered, combined signals for {PLOT_NUCLEUS} (Hz, Intensity):\n"
 
+
+# ---------------------------------------------------------------------------------------------------------------------#
+# --- FREQUENCY SUBTRACTION OPTION ---
+# ---------------------------------------------------------------------------------------------------------------------#
+display_signals = combined_signals_filt.copy()
+
+if SUBTRACT_BASE_FREQUENCY and display_signals.size > 0:
+    # Get base frequency in Hz for the target nucleus being plotted (e.g., ~800,000,000 Hz for 1H)
+    spectrometer_freqs_Hz = get_spectrometer_frequencies(spectrometer_1H_MHz)
+    base_ref_freq_Hz = spectrometer_freqs_Hz[PLOT_NUCLEUS]
+    
+    # Subtract base frequency from column 0 (frequencies)
+    display_signals[:, 0] -= base_ref_freq_Hz
+    
+    freq_column_label = f"Offset Freq (Hz)"
+    final_print_message = f"Filtered & combined signals for {PLOT_NUCLEUS} (Offset relative to {base_ref_freq_Hz/1e6:.3f} MHz carrier):\n"
+else:
+    freq_column_label = "Absolute Freq (Hz)"
+    final_print_message = f"Filtered & combined signals for {PLOT_NUCLEUS} (Absolute Hz):\n"
+
+
+# ---------------------------------------------------------------------------------------------------------------------#
+# --- FINAL RESULT ---
+# ---------------------------------------------------------------------------------------------------------------------#
 # Print the final result using the customized message
 print(final_print_message)
 print(f"{'Frequency (Hz)':<20} {'Intensity':<20}")
-for freq, intensity in zdruzeni_signali_filt:
+for freq, intensity in display_signals:
     print(f"{freq:<20.10f} {intensity:<20.10f}")
 print("-" * 40)
 
@@ -549,7 +593,7 @@ print(f"\nExecution Time: {elapsed_time:.4f} minutes")
 
 # --- EXECUTION OF PLOT ---
 if PLOT_COMBINED_SIGNALS:
-    data_to_plot = zdruzeni_signali_filt
+    data_to_plot = combined_signals_filt
 else:
     data_to_plot = filtered_raw_signals.T
 
