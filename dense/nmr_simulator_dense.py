@@ -14,7 +14,7 @@ import time
 mpl.rcParams['pdf.fonttype'] = 42 # za pdf matplotlib
 plt.rcParams.update({'font.size': 8}) # fontsize za matplotlib
 
-__version__ = "1.2.1" 
+__version__ = "1.2.2" 
 
 # start program execution time
 start_time = time.time()
@@ -24,7 +24,7 @@ start_time = time.time()
 # =====================================================================================================================#
 
 # 1. SPECTROMETER AND PLOTTING SETUP
-spectrometer_1H_MHz = 800  # Spectrometer frequency (in MHz for 1H)
+spectrometer_1H_MHz = 600  # Spectrometer frequency (in MHz for 1H)
 SUBTRACT_BASE_FREQUENCY = False  # Set to True to display offset frequencies (Hz), or False for absolute frequencies (~8e8 Hz)
 
 # Plotting settings
@@ -593,7 +593,7 @@ print(f"\nExecution Time: {elapsed_time:.4f} minutes")
 
 # --- EXECUTION OF PLOT ---
 if PLOT_COMBINED_SIGNALS:
-    data_to_plot = combined_signals_filt
+    data_to_plot = display_signals
 else:
     data_to_plot = filtered_raw_signals.T
 

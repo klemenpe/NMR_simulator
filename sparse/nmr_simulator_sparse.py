@@ -14,7 +14,7 @@ import time
 mpl.rcParams['pdf.fonttype'] = 42 # za pdf matplotlib
 plt.rcParams.update({'font.size': 8}) # fontsize za matplotlib
 
-__version__ = "1.2.1" 
+__version__ = "1.2.2" 
 
 # start program execution time
 start_time = time.time()
@@ -25,6 +25,7 @@ start_time = time.time()
 
 # 1. SPECTROMETER AND PLOTTING SETUP
 spectrometer_1H_MHz = 600  # Spectrometer frequency (in MHz for 1H)
+SUBTRACT_BASE_FREQUENCY = False  # Set to True to display offset frequencies (Hz), or False for absolute frequencies (~8e8 Hz)
 
 # Plotting settings
 PLOT_NUCLEUS = 'H'             # Nucleus whose spectrum is displayed ('H', 'D', '13C', '19F', '31P', '29Si')
@@ -56,9 +57,28 @@ J_COUPLING_PAIRS = [
     (1, 2, 0.0)   # J_D1D2
 ]  
 
+# example 2: 1,4-dioxane AA'BB'X spin system (uncomment if you want to use)
+
+#spins = np.array([0.5, 0.5, 0.5, 0.5, 0.5])
+#nuclei_types = ['13C', 'H', 'H', 'H', 'H', ]
+#ppm_positions = [60, 3.35, 3.35, 3.35, 3.35]
+#
+#J_COUPLING_PAIRS = [
+#    (0, 1, 141.6),  # 13C <-> Ha,
+#    (0, 2, 141.6),  # 13C <-> Hb,
+#    (0, 3, 4),  # 13C <-> Hc,
+#    (0, 4, 1),  # 13C <-> Hd,
+#    (1, 2, -14),  # Ha <-> Hb,
+#    (1, 3, 2.7),  # Ha <-> Hc,
+#    (1, 4, 6.2),  # Ha <-> Hd,
+#    (2, 3, 6.2),  # Hb <-> Hc,
+#    (2, 4, 2.7),  # Hb <-> Hd,
+#    (3, 4, -14),  # Hc <-> Hd,
+#]
+
 # 3. TRANSITION FILTERING
 cutoff = 0.001    # Intensity cutoff for raw transitions (lower value shows more peaks)
-threshold_hz = 0.5  # Threshold (in Hz) for combining peaks if PLOT_COMBINED_SIGNALS is True
+threshold_hz = 0.01  # Threshold (in Hz) for combining peaks if PLOT_COMBINED_SIGNALS is True
 
 # =====================================================================================================================#
 
@@ -166,16 +186,16 @@ if filtered_raw_signals.shape[1] == 0:
 # COMBINES SIGNALS CLOSE TOGETHER (Group the filtered signals)
 # ---------------------------------------------------------------------------------------------------------------------#
 
-spectra_peaks2_filt = filtered_raw_signals.T
-spectra_peaks3_filt = spectra_peaks2_filt[spectra_peaks2_filt[:,0].argsort()].T  # Sort by frequency
+spectra_peaks_filt = filtered_raw_signals.T
+spectra_peaks_filt_sort = spectra_peaks_filt[spectra_peaks_filt[:,0].argsort()].T  # Sort by frequency
 
-differences = np.abs(np.diff(spectra_peaks3_filt[0]))
+differences = np.abs(np.diff(spectra_peaks_filt_sort[0]))
 group_separators = np.where(differences > threshold_hz)[0] + 1
-group_separators = np.concatenate([np.array([0]), group_separators, np.array([len(spectra_peaks3_filt[0])])])
+group_separators = np.concatenate([np.array([0]), group_separators, np.array([len(spectra_peaks_filt_sort[0])])])
 
 combined_arrays = []
 for i in range(len(group_separators) - 1):
-    sub_array = spectra_peaks3_filt[:, group_separators[i]:group_separators[i+1]]
+    sub_array = spectra_peaks_filt_sort[:, group_separators[i]:group_separators[i+1]]
     
     # Calculate average frequency and sum intensity
     average_row = np.mean(sub_array[0], axis=0)
@@ -183,17 +203,17 @@ for i in range(len(group_separators) - 1):
     zdruzen = np.vstack([average_row, sum_row])
     combined_arrays.append(zdruzen)
 
-zdruzeni_signali_filt = np.hstack(combined_arrays).T if combined_arrays else np.empty((0, 2))
+combined_signals_filt = np.hstack(combined_arrays).T if combined_arrays else np.empty((0, 2))
 
 
 # --- POST-COMBINATION FREQUENCY SHIFT (Final correction of grouped signals) ---
 # ---------------------------------------------------------------------------------------------------------------------#
-if FREQUENCY_SCALING_MODE and zdruzeni_signali_filt.size > 0:
+if FREQUENCY_SCALING_MODE and combined_signals_filt.size > 0:
     print("\nApplying final shift correction to combined signals: Reverting the nucleus-specific Hz shift.")
     
     # Iterate through the combined signals (which are still in the shifted Hz scale)
-    for i in range(zdruzeni_signali_filt.shape[0]):
-        combined_peak_freq_shifted = zdruzeni_signali_filt[i, 0] # Peak in shifted Hz
+    for i in range(combined_signals_filt.shape[0]):
+        combined_peak_freq_shifted = combined_signals_filt[i, 0] # Peak in shifted Hz
 
         # 1. Find the index of the closest Larmor frequency (using SHIFTED values 'v') 
         #    to determine which nucleus the peak belongs to.
@@ -204,7 +224,7 @@ if FREQUENCY_SCALING_MODE and zdruzeni_signali_filt.size > 0:
         
         # 3. Apply the correction by subtracting the shift. This moves the peak back 
         #    to its correct, un-shifted position relative to the original Larmor center.
-        zdruzeni_signali_filt[i, 0] -= correction_hz
+        combined_signals_filt[i, 0] -= correction_hz
         
     print("Combined signals successfully reverted to the correct, un-shifted scale.")
 
@@ -214,10 +234,33 @@ else:
     # Standard print message when scaling was NOT performed
     final_print_message = f"Filtered, combined signals for {PLOT_NUCLEUS} (Hz, Intensity):\n"
 
+# ---------------------------------------------------------------------------------------------------------------------#
+# --- FREQUENCY SUBTRACTION OPTION ---
+# ---------------------------------------------------------------------------------------------------------------------#
+display_signals = combined_signals_filt.copy()
+
+if SUBTRACT_BASE_FREQUENCY and display_signals.size > 0:
+    # Get base frequency in Hz for the target nucleus being plotted (e.g., ~800,000,000 Hz for 1H)
+    spectrometer_freqs_Hz = functions.get_spectrometer_frequencies(spectrometer_1H_MHz)
+    base_ref_freq_Hz = spectrometer_freqs_Hz[PLOT_NUCLEUS]
+    
+    # Subtract base frequency from column 0 (frequencies)
+    display_signals[:, 0] -= base_ref_freq_Hz
+    
+    freq_column_label = f"Offset Freq (Hz)"
+    final_print_message = f"Filtered & combined signals for {PLOT_NUCLEUS} (Offset relative to {base_ref_freq_Hz/1e6:.3f} MHz carrier):\n"
+else:
+    freq_column_label = "Absolute Freq (Hz)"
+    final_print_message = f"Filtered & combined signals for {PLOT_NUCLEUS} (Absolute Hz):\n"
+
+
+# ---------------------------------------------------------------------------------------------------------------------#
+# --- FINAL RESULT ---
+# ---------------------------------------------------------------------------------------------------------------------#
 # Print the final result using the customized message
 print(final_print_message)
 print(f"{'Frequency (Hz)':<20} {'Intensity':<20}")
-for freq, intensity in zdruzeni_signali_filt:
+for freq, intensity in display_signals:
     print(f"{freq:<20.10f} {intensity:<20.10f}")
 print("-" * 40)
 
@@ -234,7 +277,7 @@ print(f"\nExecution Time: {elapsed_time:.4f} minutes")
 
 # --- EXECUTION OF PLOT ---
 if PLOT_COMBINED_SIGNALS:
-    data_to_plot = zdruzeni_signali_filt
+    data_to_plot = display_signals
 else:
     data_to_plot = filtered_raw_signals.T
 

@@ -6,51 +6,48 @@ import matplotlib.pyplot as plt
 
 def get_spectrometer_frequencies(spectrometer_1H_MHz):
     """
-    Calculates the spectrometer frequency in MHz for all known nuclei based on the 1H frequency.
+    Calculates the base spectrometer frequency in Hz for all known nuclei.
+    Returns frequencies in Hz for exact quantum calculations.
     """
-    freq_MHz = {}
+    freq_Hz = {}
     gamma_1H = _GAMMA_MAP['H']
+
+    # 1H base frequency in Hz (800 MHz -> 800,000,000 Hz)
+    spectrometer_1H_Hz = spectrometer_1H_MHz * 1e6
+
     for key, gamma_nucleus in _GAMMA_MAP.items():
-        # Larmor frequency (MHz) for nucleus 'key' at the magnetic field B0
-        freq_MHz[key] = spectrometer_1H_MHz * (gamma_nucleus / gamma_1H)
-    return freq_MHz
+        # Physical Larmor base frequency (Hz) for nucleus 'key' at the magnetic field B0
+        freq_Hz[key] = spectrometer_1H_Hz * (gamma_nucleus / gamma_1H)
+    return freq_Hz
 
 
 def ppm_to_hz(ppm_positions, nuclei_types, spectrometer_1H_MHz):
     """
-    Converts chemical shift positions in ppm to frequencies in Hz.and returns the
-    calculated frequencies AND the frequency map for the current spectrometer.
-    
-    Args:
-        ppm_positions (list/array): Chemical shifts in ppm.
-        nuclei_types (list/array): Type of nucleus for each ppm value (e.g., '13C', 'H', 'D').
-        spectrometer_1H_MHz (float): Operating frequency of the spectrometer for 1H.
-        
+    Converts chemical shifts (ppm) to true absolute Larmor frequencies (Hz).
     Returns:
-        np.array: Frequencies in Hz.
+        v_calculated (np.array): Absolute frequencies in Hz for the Hamiltonian.
+        freq_Hz_map (dict): Base spectrometer frequencies in Hz per nucleus type.
     """
     if len(ppm_positions) != len(nuclei_types):
         raise ValueError("ppm_positions and nuclei_types must have the same length.")
 
+    # Single source of truth for base frequencies in Hz
+    freq_Hz_map = get_spectrometer_frequencies(spectrometer_1H_MHz)
     v_calculated = []
     
-    # Calculate the spectrometer frequency (MHz) for each nucleus type relative to 1H
-    freq_MHz = {}
-    gamma_1H = _GAMMA_MAP['H']
-    for key, gamma_nucleus in _GAMMA_MAP.items():
-        freq_MHz[key] = spectrometer_1H_MHz * (gamma_nucleus / gamma_1H)
-        
     for i, ppm in enumerate(ppm_positions):
         nucleus_type = nuclei_types[i]
         
-        if nucleus_type not in freq_MHz:
+        if nucleus_type not in freq_Hz_map:
             raise ValueError(f"Unknown nucleus type: {nucleus_type}. Must be one of {list(_GAMMA_MAP.keys())}")
         
-        # Shift in Hz = ppm * Spectrometer Frequency (MHz)
-        shift_in_Hz = ppm * freq_MHz[nucleus_type]
-        v_calculated.append(shift_in_Hz)
+        # Absolute Larmor Frequency = v0 * (1 + delta/1e6)
+        base_v0_Hz = freq_Hz_map[nucleus_type]
+        absolute_larmor_Hz = base_v0_Hz * (1.0 + ppm / 1e6)
+        
+        v_calculated.append(absolute_larmor_Hz)
 
-    return np.array(v_calculated), freq_MHz
+    return np.array(v_calculated), freq_Hz_map
 
 
 def convert_pairs_to_j_matrix(nspins, coupling_pairs, verbose=True):
@@ -128,7 +125,7 @@ def construct_transition_matrix_mz(mz_groups, states, spins):
 
 # --- PLOTTING---
 
-def plot_nmr_spectrum(data_to_plot_T, treshold_hz, cutoff, plot_nucleus, plot_combined, spectrometer_freqs_MHz):
+def plot_nmr_spectrum(data_to_plot_T, treshold_hz, cutoff, plot_nucleus, plot_combined, spectrometer_freqs_Hz):
     """
     Plots the NMR spectrum for the filtered nucleus with dynamic x-axis limits.
     """
@@ -158,14 +155,15 @@ def plot_nmr_spectrum(data_to_plot_T, treshold_hz, cutoff, plot_nucleus, plot_co
            
     # --- END LOCAL ONPICK FUNCTION DEFINITION ---
 
-    if plot_nucleus not in spectrometer_freqs_MHz:
+    if plot_nucleus not in spectrometer_freqs_Hz:
         print(f"Error: Nucleus '{plot_nucleus}' not configured for plotting scale.")
         return
 
-    ref_freq_MHz = spectrometer_freqs_MHz[plot_nucleus]
+    ref_freq_Hz = spectrometer_freqs_Hz[plot_nucleus]
     
-    # Scaling (Hz -> ppm)
-    ppm_skala = data_to_plot_T[:, 0] / ref_freq_MHz
+    # Calculate Chemical Shift ppm from absolute Hz:
+    # delta (ppm) = (v - v0) / v0 * 1e6
+    ppm_skala = ((data_to_plot_T[:, 0] - ref_freq_Hz) / ref_freq_Hz) * 1e6
     intensities = data_to_plot_T[:, 1]
 
     cm = 1 / 2.54
@@ -207,7 +205,7 @@ def plot_nmr_spectrum(data_to_plot_T, treshold_hz, cutoff, plot_nucleus, plot_co
     plt.ylabel('Relative Intensity')
 
     # Optional: Display the corresponding frequency scale on a second axis
-    ax2 = ax.secondary_xaxis('top', functions=(lambda p: p * ref_freq_MHz, lambda h: h / ref_freq_MHz))
+    ax2 = ax.secondary_xaxis('top', functions=(lambda p: p * ref_freq_Hz, lambda h: h / ref_freq_Hz))
     ax2.set_xlabel('Frequency (Hz)')
 
     fig.canvas.mpl_connect('pick_event', onpick)
