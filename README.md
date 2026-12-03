@@ -1,4 +1,4 @@
-# ⚛️ NMR Spin Simulator (v1.2.1)
+# ⚛️ NMR Spin Simulator
 
 Welcome to the High-Resolution NMR Spin Simulator. This repository contains two completely independent implementations of a quantum-mechanical NMR spectrum solver, engineered for both educational clarity and extreme computational performance.
 
@@ -57,9 +57,9 @@ pytest -v
 For deeper dives into the physics, configuration parameters, and specific usage of each implementation, please check the dedicated README files located within their respective folders
 
 
-## 🔐 Licene
+## 🔐 License
 
-NMR Simulator is licensed under the MIT License.
+NMR Simulator is licensed under the [GNU General Public License v3.0 (GPL-3.0)](LICENSE).
 
 
 

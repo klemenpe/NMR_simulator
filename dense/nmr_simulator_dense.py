@@ -1,8 +1,8 @@
-# NMR SIMULATOR
+# NMR SIMULATOR DENSE
 # ---------------------------------------------------------------------------------------------------------------------#
-# Simple sample for simulating DMSO CHD2 izotopologue  (H, H, D). adjust values to your problem
+# Copyright (C) 2026 [Klemen Pečnik / National Institute of Chemistry]
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
-# 
 # ---------------------------------------------------------------------------------------------------------------------#
 import numpy as np
 import matplotlib.pyplot as plt

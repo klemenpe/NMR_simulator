@@ -76,7 +76,7 @@ To adapt the simulation for your own molecule, edit the parameters at the top of
 
 ## 🔐 Licene
 
-NMR Simulator is licensed under the MIT License.
+NMR Simulator is licensed under the [GNU General Public License v3.0 (GPL-3.0)](../LICENSE).
 
 
 

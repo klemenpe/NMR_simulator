@@ -1,8 +1,12 @@
+# Copyright (C) 2026 [Klemen Pečnik / National Institute of Chemistry]
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 import numpy as np
 from spin_database import _GAMMA_MAP
 from matplotlib.widgets import Cursor
 import matplotlib.pyplot as plt
-
+import json
+import re
 
 def get_spectrometer_frequencies(spectrometer_1H_MHz):
     """
@@ -121,6 +125,145 @@ def construct_transition_matrix_mz(mz_groups, states, spins):
                 T[j, i] = 1  # Symmetry
                 
     return T
+
+
+def filter_signals_by_nucleus(signals, v, nuclei_types, target_nucleus, tolerance_hz=200.0):
+    """
+    Filters raw [2, N] signals (Hz, Intensity) to include only transitions within
+    tolerance_hz of any Larmor center belonging to target_nucleus.
+
+    Returns:
+        filtered_signals (np.ndarray): [2, M] array of matching transitions.
+        target_v_centers (np.ndarray): Larmor center frequencies (Hz) for target_nucleus.
+    """
+    # Indices of the target nucleus type (e.g., indices 0 and 1 for 'H')
+    target_indices = [i for i, n_type in enumerate(nuclei_types) if n_type == target_nucleus]
+    if not target_indices:
+        raise ValueError(f"Nucleus type '{target_nucleus}' not found in system setup.")
+
+    # Get all Larmor frequencies that belong to the target nucleus type
+    target_v_centers = v[target_indices]
+
+    # Check proximity of every raw transition to all target Larmor centers
+    raw_hz = signals[0]
+    is_target_signal = np.zeros(len(raw_hz), dtype=bool)
+    for center_freq in target_v_centers:
+        is_target_signal |= np.isclose(raw_hz, center_freq, atol=tolerance_hz, rtol=0.0)
+
+    filtered_signals = signals[:, is_target_signal]
+
+    if filtered_signals.shape[1] == 0:
+        raise ValueError(
+            f"No NMR transitions found within the {tolerance_hz} Hz tolerance band for {target_nucleus}."
+        )
+
+    return filtered_signals, target_v_centers
+
+
+def combine_close_signals(filtered_raw_signals, threshold_hz=0.01):
+    """
+    Groups transitions closer than threshold_hz, averaging their frequencies
+    and summing their intensities.
+
+    Args:
+        filtered_raw_signals (np.ndarray): [2, M] array of (Frequency_Hz, Intensity).
+        threshold_hz (float): Max frequency gap (Hz) to merge adjacent transitions.
+
+    Returns:
+        np.ndarray: [K, 2] array of combined peaks with columns [Frequency_Hz, Intensity].
+    """
+    if filtered_raw_signals.size == 0:
+        return np.empty((0, 2))
+
+    # Sort transitions by frequency
+    spectra_peaks_filt = filtered_raw_signals.T
+    spectra_peaks_filt_sort = spectra_peaks_filt[spectra_peaks_filt[:, 0].argsort()].T
+
+    # Find indices where adjacent frequencies differ by more than threshold_hz
+    differences = np.abs(np.diff(spectra_peaks_filt_sort[0]))
+    group_separators = np.where(differences > threshold_hz)[0] + 1
+    group_separators = np.concatenate([
+        np.array([0]),
+        group_separators,
+        np.array([len(spectra_peaks_filt_sort[0])])
+    ])
+
+    # Average frequency and sum intensity within each group
+    combined_arrays = []
+    for i in range(len(group_separators) - 1):
+        sub_array = spectra_peaks_filt_sort[:, group_separators[i]:group_separators[i+1]]
+        average_row = np.mean(sub_array[0], axis=0)
+        sum_row = np.sum(sub_array[1], axis=0)
+        zdruzen = np.vstack([average_row, sum_row])
+        combined_arrays.append(zdruzen)
+
+    return np.hstack(combined_arrays).T if combined_arrays else np.empty((0, 2))
+
+
+def revert_frequency_shift(combined_signals, v_shifted, v_shift_hz):
+    """
+    Reverts the artificial frequency scaling shift applied to combined peaks
+    by subtracting each peak's nucleus-specific Hz shift.
+
+    Args:
+        combined_signals (np.ndarray): [K, 2] array of [Frequency_Hz, Intensity].
+        v_shifted (np.ndarray): Shifted Larmor frequencies (Hz) used in the Hamiltonian.
+        v_shift_hz (np.ndarray): Hz shift applied to each nucleus (v_shifted - v_un_shifted).
+
+    Returns:
+        np.ndarray: Copy of combined_signals with frequencies restored to the un-shifted scale.
+    """
+    corrected_signals = combined_signals.copy()
+    if corrected_signals.size == 0:
+        return corrected_signals
+
+    for i in range(corrected_signals.shape[0]):
+        shifted_freq = corrected_signals[i, 0] 
+        closest_nucleus_idx = np.argmin(np.abs(shifted_freq - v_shifted))
+        corrected_signals[i, 0] -= v_shift_hz[closest_nucleus_idx]
+
+    return corrected_signals
+
+
+def apply_base_frequency_subtraction(combined_signals_filt, spectrometer_1H_MHz, target_nucleus, subtract_base=False):
+    """
+    Keeps absolute frequencies (e.g., ~800,000,000 Hz for 1H) by default (subtract_base=False), or subtracts
+    the carrier base frequency for target_nucleus to return offset frequencies (Hz)
+    when subtract_base=True.
+    """
+    display_signals = combined_signals_filt.copy()
+    if subtract_base and display_signals.size > 0:
+        spectrometer_freqs_Hz = get_spectrometer_frequencies(spectrometer_1H_MHz)
+        base_ref_freq_Hz = spectrometer_freqs_Hz[target_nucleus]
+        display_signals[:, 0] -= base_ref_freq_Hz
+
+    return display_signals
+
+
+def export_signals_to_json(signals, output_path, decimals=10):
+    """
+    Exports [N, 2] signals (Frequency_Hz, Intensity) to a formatted JSON snippet
+    with fixed decimal precision on numeric values.
+
+    Args:
+        signals (np.ndarray): [N, 2] array with columns [Frequency_Hz, Intensity].
+        output_path (str): Destination file path for the JSON output.
+        decimals (int): Number of decimal places to format frequencies and intensities.
+    """
+    freqs = signals[:, 0]
+    ints = signals[:, 1]
+
+    data_entry = {
+        "frequencies_hz": [f"{f:.{decimals}f}" for f in freqs],
+        "intensities": [f"{i:.{decimals}f}" for i in ints],
+    }
+
+    json_text = json.dumps(data_entry, indent=3)
+    # Strip quotes around positive and negative decimal numbers so they remain valid JSON floats
+    json_text_unquoted = re.sub(r'"(-?\d+\.\d+)"', r"\1", json_text)
+
+    with open(output_path, "w", encoding="utf-8") as json_file:
+        json_file.write(json_text_unquoted + ",\n")
 
 
 # --- PLOTTING---

@@ -1,4 +1,4 @@
-# 🔵 High-Performance NMR Spin Simulator (Sparse Engine) — v1.2.1
+# 🔵 High-Performance NMR Spin Simulator (Sparse Engine)
 
 This directory houses the high-performance, production-ready simulator engineered to solve massive spin systems containing **20+ active spins** with extreme speed and memory efficiency.
 
@@ -38,7 +38,7 @@ The solver is structured into dedicated, decoupled modules:
 * **`nmr_simulator_sparse.py`** — Main entry point. Configure your chemical shifts, coupling constants ($J$), spectrometer frequencies, and output preferences here.
 * **`transition_state_solver.py`** — Block-diagonalization solver that sorts basis states by $M_z$, diagonalizes individual subspaces, and calculates allowed transition frequencies and intensities.
 * **`spin_database.py`** — Central repository containing gyromagnetic ratios ($\gamma$)
-* **`functions.py`** — Utility routines for unit conversions (PPM to Hz), matrix formatting, and plotting.
+* **`functions.py`** — Utility routines for unit conversions (PPM to Hz), matrix formatting, signal post-processing, JSON export, and plotting.
 
 ---
 
@@ -60,6 +60,6 @@ To run validation tests verifying this solver:
 pytest -v
 ```
 
-## 🔐 Licene
+## 🔐 License
 
-NMR Simulator is licensed under the MIT License.
+NMR Simulator is licensed under the [GNU General Public License v3.0 (GPL-3.0)](../LICENSE).

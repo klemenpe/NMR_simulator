@@ -1,3 +1,6 @@
+# Copyright (C) 2026 [Klemen Pečnik / National Institute of Chemistry]
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 import numpy as np
 
 

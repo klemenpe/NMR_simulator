@@ -1,20 +1,22 @@
-# NMR SIMULATOR
+# NMR SIMULATOR SPARSE
 # ---------------------------------------------------------------------------------------------------------------------#
-# Simple sample for simulating DMSO CHD2 izotopologue  (H, H, D). adjust values to your problem
+# Copyright (C) 2026 [Klemen Pečnik / National Institute of Chemistry]
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
-# 
 # ---------------------------------------------------------------------------------------------------------------------#
-import numpy as np
-import matplotlib.pyplot as plt
+import os
 import functions
 import matplotlib as mpl
 from transition_state_solver import calculate_transition_states_direct_blocks
+import numpy as np
+import matplotlib.pyplot as plt
 import time
+
 
 mpl.rcParams['pdf.fonttype'] = 42 # za pdf matplotlib
 plt.rcParams.update({'font.size': 8}) # fontsize za matplotlib
 
-__version__ = "1.2.2" 
+__version__ = "1.3.0" 
 
 # start program execution time
 start_time = time.time()
@@ -29,14 +31,23 @@ SUBTRACT_BASE_FREQUENCY = False  # Set to True to display offset frequencies (Hz
 
 # Plotting settings
 PLOT_NUCLEUS = 'H'             # Nucleus whose spectrum is displayed ('H', 'D', '13C', '19F', '31P', '29Si')
-PLOT_COMBINED_SIGNALS = True   # If True, closely spaced transitions are grouped into one peak. Else False
+PLOT_COMBINED_SIGNALS = True   # If True, closely spaced transitions are grouped into one peak inside plot. Else False
 tolerance_Hz = 200.0            # Max deviation (in Hz) from Larmor frequency to include a transition in the spectrum
+
+# 3. TRANSITION FILTERING
+cutoff = 0.001    # Intensity cutoff for raw transitions (lower value shows more peaks)
+threshold_hz = 0.01  # Threshold (in Hz) for combining peaks if PLOT_COMBINED_SIGNALS is True they are also plotted
 
 # 2. NUMERICAL STABILIZATION SETTINGS
 # To prevent numerical artifacts when shifts are near 0 ppm, we apply a temporary uniform shift.
 # This trick stabilizes the Full Hamiltonian calculation without changing the physics of the coupling.
 FREQUENCY_SCALING_MODE = False  # True
 SCALING_SHIFT_PPM = 1  # Artificially shift all signals by 1 ppm for calculation stability. The results will be shifted back by -1 ppm before plotting.
+
+# JSON EXPORT SETTINGS
+SAVE_JSON_OUTPUT = False # Set to True to export calculated transitions to a JSON file, or False to skip
+JSON_DECIMALS = 10 # Number of decimal places to keep for exported frequencies and intensities
+OUTPUT_JSON_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "simulation_results.json")  # Saves in the 'sparse' folder by default, or replace with a custom path (e.g., r"C:\folder\results.json")
 
 
 # 3. MOLECULAR SETUP (H-H-D system)
@@ -76,9 +87,6 @@ J_COUPLING_PAIRS = [
 #    (3, 4, -14),  # Hc <-> Hd,
 #]
 
-# 3. TRANSITION FILTERING
-cutoff = 0.001    # Intensity cutoff for raw transitions (lower value shows more peaks)
-threshold_hz = 0.01  # Threshold (in Hz) for combining peaks if PLOT_COMBINED_SIGNALS is True
 
 # =====================================================================================================================#
 
@@ -142,112 +150,52 @@ if num_peaks > 25:
 
 spectrometer_freqs_MHz = functions.get_spectrometer_frequencies(spectrometer_1H_MHz)
 
-# Find ALL center frequencies (v) for the PLOT_NUCLEUS
-target_nucleus = PLOT_NUCLEUS
-# Indices of the target nucleus type (e.g., indices 0 and 1 for 'H')
-target_indices = [i for i, n_type in enumerate(nuclei_types) if n_type == target_nucleus]
+# 1. Filter transitions for the target PLOT_NUCLEUS
+try:
+    filtered_raw_signals, target_v_centers = functions.filter_signals_by_nucleus(spectra_peaks, v, nuclei_types, PLOT_NUCLEUS, tolerance_hz=tolerance_Hz
+    )
 
-if not target_indices:
-    raise ValueError(f"Nucleus type {target_nucleus} not found in system setup.")
-
-# Get all Larmor frequencies that belong to the target nucleus type (e.g., [1500 Hz, 600 Hz])
-target_v_centers = v[target_indices]
-
-# Filter raw signals (spectra_peaks is [2, N] Hz, Intensity)
-raw_hz = spectra_peaks[0]
-is_target_signal = np.zeros(len(raw_hz), dtype=bool)
-
-# Check proximity to ALL potential center frequencies
-for center_freq in target_v_centers:
-    # Use OR (|) to combine results: a signal is included if it's close to EITHER center
-    is_target_signal = is_target_signal | np.isclose(raw_hz, center_freq, atol=tolerance_Hz, rtol=0.0)
-
-filtered_raw_signals = spectra_peaks[:, is_target_signal]
+# --- CRITICAL CHECK FOR ZERO SIGNALS ---
+except ValueError as err:
+    print("\n" + "=" * 80)
+    print(">>> CRITICAL ERROR: NO NMR TRANSITIONS FOUND FOR PLOTTING <<<")
+    print(err)
+    print(f"Target Nucleus: {PLOT_NUCLEUS} | Current Tolerance: {tolerance_Hz:.1f} Hz")
+    print("Fixes:")
+    print(f"  1. INCREASE 'tolerance_Hz' (currently {tolerance_Hz:.1f} Hz).")
+    print("  2. CHANGE 'ppm_positions' of the target nucleus closer to 0.")
+    print("=" * 80 + "\n")
+    raise
 
 print(f"Plotting for {PLOT_NUCLEUS}. Found {filtered_raw_signals.shape[1]} transitions near centers: {target_v_centers}")
-
-# --- NEW: CRITICAL CHECK FOR ZERO SIGNALS ---
-if filtered_raw_signals.shape[1] == 0:
-    print("\n" + "="*80)
-    print(">>> CRITICAL ERROR: NO NMR TRANSITIONS FOUND FOR PLOTTING <<<")
-    print("The simulation successfully calculated the transitions, but the plotting filter found zero signals.")
-    print(f"Target Nucleus: {PLOT_NUCLEUS}")
-    print(f"Calculated Larmor Frequencies (v) for target nucleus: {target_v_centers}")
-    print(f"Current Tolerance: {tolerance_Hz:.1f} Hz")
-    print("\nThis happens when the distance between the transitions and the Larmor frequency exceeds 'tolerance_Hz'.")
-    print("The simplest fixes are:")
-    print("1. INCREASE the 'tolerance_Hz' value (currently set to {tolerance_Hz:.1f} Hz).")
-    print("2. CHANGE the 'ppm_positions' of the target nucleus to a value closer to 0.")
-    print("="*80 + "\n")
-    # Raise an error to halt execution cleanly and prevent the subsequent NaN/Inf plot error
-    raise ValueError(f"No NMR transitions found within the {tolerance_Hz} Hz tolerance band for {PLOT_NUCLEUS}. See console output for guidance.")
-
 
 # COMBINES SIGNALS CLOSE TOGETHER (Group the filtered signals)
 # ---------------------------------------------------------------------------------------------------------------------#
 
-spectra_peaks_filt = filtered_raw_signals.T
-spectra_peaks_filt_sort = spectra_peaks_filt[spectra_peaks_filt[:,0].argsort()].T  # Sort by frequency
-
-differences = np.abs(np.diff(spectra_peaks_filt_sort[0]))
-group_separators = np.where(differences > threshold_hz)[0] + 1
-group_separators = np.concatenate([np.array([0]), group_separators, np.array([len(spectra_peaks_filt_sort[0])])])
-
-combined_arrays = []
-for i in range(len(group_separators) - 1):
-    sub_array = spectra_peaks_filt_sort[:, group_separators[i]:group_separators[i+1]]
-    
-    # Calculate average frequency and sum intensity
-    average_row = np.mean(sub_array[0], axis=0)
-    sum_row = np.sum(sub_array[1] , axis=0)
-    zdruzen = np.vstack([average_row, sum_row])
-    combined_arrays.append(zdruzen)
-
-combined_signals_filt = np.hstack(combined_arrays).T if combined_arrays else np.empty((0, 2))
+combined_signals_filt = functions.combine_close_signals(filtered_raw_signals, threshold_hz=threshold_hz)
 
 
 # --- POST-COMBINATION FREQUENCY SHIFT (Final correction of grouped signals) ---
 # ---------------------------------------------------------------------------------------------------------------------#
 if FREQUENCY_SCALING_MODE and combined_signals_filt.size > 0:
     print("\nApplying final shift correction to combined signals: Reverting the nucleus-specific Hz shift.")
-    
-    # Iterate through the combined signals (which are still in the shifted Hz scale)
-    for i in range(combined_signals_filt.shape[0]):
-        combined_peak_freq_shifted = combined_signals_filt[i, 0] # Peak in shifted Hz
-
-        # 1. Find the index of the closest Larmor frequency (using SHIFTED values 'v') 
-        #    to determine which nucleus the peak belongs to.
-        closest_nucleus_index = np.argmin(np.abs(combined_peak_freq_shifted - v))
-        
-        # 2. Get the specific Hz shift applied to that nucleus (v_shift_hz)
-        correction_hz = v_shift_hz[closest_nucleus_index]
-        
-        # 3. Apply the correction by subtracting the shift. This moves the peak back 
-        #    to its correct, un-shifted position relative to the original Larmor center.
-        combined_signals_filt[i, 0] -= correction_hz
-        
+    combined_signals_filt = functions.revert_frequency_shift(combined_signals_filt, v, v_shift_hz)
     print("Combined signals successfully reverted to the correct, un-shifted scale.")
-
-    # Custom print message for when scaling was performed
     final_print_message = f"Filtered, combined and shifted to original scale signals for {PLOT_NUCLEUS} (Hz, Intensity):\n"
 else:
-    # Standard print message when scaling was NOT performed
     final_print_message = f"Filtered, combined signals for {PLOT_NUCLEUS} (Hz, Intensity):\n"
+
 
 # ---------------------------------------------------------------------------------------------------------------------#
 # --- FREQUENCY SUBTRACTION OPTION ---
 # ---------------------------------------------------------------------------------------------------------------------#
-display_signals = combined_signals_filt.copy()
+display_signals = functions.apply_base_frequency_subtraction(
+    combined_signals_filt, spectrometer_1H_MHz, PLOT_NUCLEUS, subtract_base=SUBTRACT_BASE_FREQUENCY
+)
 
 if SUBTRACT_BASE_FREQUENCY and display_signals.size > 0:
-    # Get base frequency in Hz for the target nucleus being plotted (e.g., ~800,000,000 Hz for 1H)
-    spectrometer_freqs_Hz = functions.get_spectrometer_frequencies(spectrometer_1H_MHz)
-    base_ref_freq_Hz = spectrometer_freqs_Hz[PLOT_NUCLEUS]
-    
-    # Subtract base frequency from column 0 (frequencies)
-    display_signals[:, 0] -= base_ref_freq_Hz
-    
-    freq_column_label = f"Offset Freq (Hz)"
+    base_ref_freq_Hz = functions.get_spectrometer_frequencies(spectrometer_1H_MHz)[PLOT_NUCLEUS]
+    freq_column_label = "Offset Freq (Hz)"
     final_print_message = f"Filtered & combined signals for {PLOT_NUCLEUS} (Offset relative to {base_ref_freq_Hz/1e6:.3f} MHz carrier):\n"
 else:
     freq_column_label = "Absolute Freq (Hz)"
@@ -271,6 +219,15 @@ end_time = time.time()    # 3. Record the end time
 elapsed_time = (end_time - start_time)/60
 
 print(f"\nExecution Time: {elapsed_time:.4f} minutes")
+
+
+# ---------------------------------------------------------------------------------------------------------------------#
+# --- AUTOMATIC JSON OUTPUT GENERATOR ---
+# ---------------------------------------------------------------------------------------------------------------------#
+if SAVE_JSON_OUTPUT:
+    functions.export_signals_to_json(display_signals, OUTPUT_JSON_PATH, decimals=JSON_DECIMALS)
+    print(f"Saved {display_signals.shape[0]} transitions ({JSON_DECIMALS} decimals) to: {OUTPUT_JSON_PATH}")
+
 
 # PLOT GRAPH
 # ---------------------------------------------------------------------------------------------------------------------#
